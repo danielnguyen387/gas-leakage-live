@@ -461,9 +461,17 @@ def push_frame():
     data = request.get_data(cache=False)
     if len(data) < 100 or len(data) > 2_000_000:
         return jsonify({"error": "Invalid JPEG payload"}), 400
+    seq_hdr = request.headers.get("X-Frame-Seq", "")
+    try:
+        in_seq = int(seq_hdr) if seq_hdr else 0
+    except ValueError:
+        in_seq = 0
     with relay.cond:
+        # Drop stale out-of-order frames from parallel uploaders (allow reset if seq restarted)
+        if in_seq > 0 and in_seq < relay.frame_seq and (relay.frame_seq - in_seq) < 1000:
+            return jsonify({"ok": True, "dropped": True, "viewers": relay.viewer_count()})
         relay.jpeg = data
-        relay.frame_seq += 1
+        relay.frame_seq = in_seq if in_seq > 0 else (relay.frame_seq + 1)
         relay.last_push_t = time.monotonic()
         relay.cond.notify_all()
     return jsonify({"ok": True, "viewers": relay.viewer_count()})
